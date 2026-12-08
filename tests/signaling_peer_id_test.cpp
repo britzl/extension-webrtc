@@ -53,14 +53,19 @@ EM_JS(void, EmitBrowserSignal, (void* peer, const char* first, const char* secon
 
 int main() {
     lua_State* L = luaL_newstate();
+    dmExtension::Params params{L};
+    InitializeExtension(&params);
     lua_pushcfunction(L, ReceiveEvent);
     webrtc_callback = dmScript::CreateCallback(L, -1);
     lua_pop(L, 1);
 #if defined(DM_PLATFORM_HTML5)
     InstallBrowserStub();
     for (int id : {0, 7, 42}) create_peer(id);
+#else
+    for (int id : {0, 7, 42}) peer_connection_map[id] = 0;
 #endif
     // Interleave several peers, including ID zero, and revisit an earlier peer.
+    int expected_callbacks = 0;
     for (int id : {7, 42, 0, 7}) {
         expected_id = id;
         expected_event = EVENT_SIGNALING_DATA;
@@ -71,6 +76,9 @@ int main() {
 #else
             OnPcLocalDescription(0, "test-sdp", type, ToUserPtr(id));
 #endif
+            assert(callbacks == expected_callbacks);
+            UpdateExtension(&params);
+            assert(callbacks == ++expected_callbacks);
         }
 #if defined(DM_PLATFORM_HTML5)
         // The wasm library retains its existing SDP candidate prefix.
@@ -80,6 +88,9 @@ int main() {
         expected_data = std::to_string(id) + "@EOS@candidate@EOS@candidate:test@EOS@0";
         OnPcLocalCandidate(0, "candidate:test", "0", ToUserPtr(id));
 #endif
+        assert(callbacks == expected_callbacks);
+        UpdateExtension(&params);
+        assert(callbacks == ++expected_callbacks);
         assert(lua_gettop(L) == 0);
     }
     expected_id = 42;
@@ -87,12 +98,14 @@ int main() {
     for (int event : {EVENT_CHANNEL_OPENED, EVENT_CHANNEL_CLOSED, EVENT_MESSAGE}) {
         expected_event = event;
         HandleCallback(event, expected_id, "events", expected_data);
+        assert(callbacks == expected_callbacks);
+        UpdateExtension(&params);
+        assert(callbacks == ++expected_callbacks);
         assert(lua_gettop(L) == 0);
     }
     assert(callbacks == 15);
     peer_connection_map.clear();
-    dmScript::DestroyCallback(webrtc_callback);
-    webrtc_callback = nullptr;
+    FinalizeExtension(&params);
     lua_close(L);
     std::printf("%d signaling and channel callback checks passed\n", callbacks);
 }

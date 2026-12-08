@@ -15,7 +15,7 @@
 
       - name: webrtc_callback
         type: function
-        desc: Callback for all WebRTC events. A successful set_configuration call replaces and releases the previous callback. The callback is also released when the extension shuts down.
+        desc: Callback for all WebRTC events, delivered on Defold's main thread during the extension update. Events queued during a callback are delivered on a later update. A successful set_configuration call replaces and releases the previous callback. The callback is also released when the extension shuts down.
         parameters:
         - name: self
           type: object
