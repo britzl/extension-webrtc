@@ -104,7 +104,7 @@ static void RTC_API OnPcLocalDescription(int pc, const char* sdp, const char* ty
     const char* safe_type = type ? type : "";
 
     std::string message = std::to_string(id) + "@EOS@" + safe_type + "@EOS@" + safe_sdp;
-    HandleCallback(EVENT_SIGNALING_DATA, 0, "", message);
+    HandleCallback(EVENT_SIGNALING_DATA, id, "", message);
 }
 
 static void RTC_API OnPcLocalCandidate(int pc, const char* cand, const char* mid, void* ptr)
@@ -120,7 +120,7 @@ static void RTC_API OnPcLocalCandidate(int pc, const char* cand, const char* mid
         safe_cand + "@EOS@" +
         safe_mid;
 
-    HandleCallback(EVENT_SIGNALING_DATA, 0, "", message);
+    HandleCallback(EVENT_SIGNALING_DATA, id, "", message);
 }
 
 static void RTC_API OnDcOpen(int dc, void* ptr)
@@ -226,11 +226,10 @@ void HandleCallback(int event, int id, std::string label, std::string data)
         dmLogError("Expected an EVENT_* enum for WebRTC callback (got %d)", event);
     }
     
+    lua_pushnumber(L, id);
+    lua_setfield(L, -2, "id");
     if (event != EVENT_SIGNALING_DATA)
-    {    
-        lua_pushnumber(L, id);
-        lua_setfield(L, -2, "id");
-
+    {
         lua_pushstring(L, label.c_str());
         lua_setfield(L, -2, "label");
     }
@@ -326,7 +325,7 @@ static std::shared_ptr<rtc::PeerConnection> create_peer(int id)
         description.typeString() + "@EOS@" +
         std::string(description);
         
-        HandleCallback(EVENT_SIGNALING_DATA, 0, "", message);
+        HandleCallback(EVENT_SIGNALING_DATA, id, "", message);
     });
 
     pc->onLocalCandidate([id](rtc::Candidate candidate)
@@ -342,7 +341,7 @@ static std::shared_ptr<rtc::PeerConnection> create_peer(int id)
         std::string(candidate) + "@EOS@" +
         candidate.mid();
 
-        HandleCallback(EVENT_SIGNALING_DATA, 0, "", message);
+        HandleCallback(EVENT_SIGNALING_DATA, id, "", message);
     });
 
     pc->onDataChannel([id](std::shared_ptr<rtc::DataChannel> dc)

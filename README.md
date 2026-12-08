@@ -65,3 +65,15 @@ The configuration regression tests use the production binding and real Lua/WebRT
 ```sh
 python3 tests/run_ice_configuration_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home --wasm
 ```
+
+## Signaling peer IDs
+
+Every callback includes `data.id`, the local peer ID. This includes `EVENT_SIGNALING_DATA`, so offers, answers, and ICE candidates can be routed to the correct peer when several connections are active. The encoded `data.signaling` payload is unchanged.
+
+Run the signaling callback regression tests on native and WebAssembly targets with:
+
+```sh
+python3 tests/run_signaling_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home --wasm
+```
+
+The WebAssembly tests simulate browser signaling notifications in Node and exercise the production callbacks without opening network connections.
