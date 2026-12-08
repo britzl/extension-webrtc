@@ -128,7 +128,6 @@ jobs:
           path: |
              deps/datachannel-wasm/build/libdatachannel-wasm.a
              deps/datachannel-wasm/wasm/js/webrtc.js
-             deps/datachannel-wasm/wasm/js/websocket.js
 
   sync-webrtc-lib:
     runs-on: ubuntu-latest
@@ -196,9 +195,8 @@ jobs:
 
           WASM_LIB=$(find _artifacts/wasm-web -type f -name libdatachannel-wasm.a | head -n 1)
           WASM_WEBRTC_JS=$(find _artifacts/wasm-web -type f -name webrtc.js | head -n 1)
-          WASM_WEBSOCKET_JS=$(find _artifacts/wasm-web -type f -name websocket.js | head -n 1)
 
-          if [ -z "$WASM_LIB" ] || [ -z "$WASM_WEBRTC_JS" ] || [ -z "$WASM_WEBSOCKET_JS" ]; then
+          if [ -z "$WASM_LIB" ] || [ -z "$WASM_WEBRTC_JS" ]; then
             echo "Missing wasm artifacts after download"
             find _artifacts/wasm-web -maxdepth 5 -type f
             exit 1
@@ -208,7 +206,6 @@ jobs:
 
           # WASM specific, copy over javascript files
           cp -f "$WASM_WEBRTC_JS" webrtc/lib/wasm-web/webrtc.js
-          cp -f "$WASM_WEBSOCKET_JS" webrtc/lib/wasm-web/websocket.js
 
       - name: Sync headers with upstream datachannel
         run: |
