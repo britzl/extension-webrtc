@@ -53,7 +53,7 @@ enum Event
 };
 
 
-void HandleCallback(int event, int id, std::string label, std::string data = "");
+void HandleCallback(int event, int id, std::string label, std::string data = "", bool binary = false);
 
 #if !defined(DM_PLATFORM_HTML5)
 static int create_peer(int id);
@@ -65,8 +65,6 @@ static void create_channel(int id, std::string label, int type);
 
 static void process_data(std::string message);
 
-static void send_message(int id, std::string label, std::string message);
-
 static int LuaSetConfiguration(lua_State* L);
 
 static int LuaProcessData(lua_State* L);
@@ -74,3 +72,5 @@ static int LuaProcessData(lua_State* L);
 static int LuaCreateChannel(lua_State* L);
 
 static int LuaSendMessage(lua_State* L);
+
+static int LuaSendBinary(lua_State* L);

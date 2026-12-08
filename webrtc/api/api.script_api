@@ -47,7 +47,11 @@
 
             - name: msg
               type: string
-              desc: the message sent from the peer, only present if event is `webrtc.EVENT_MESSAGE`.
+              desc: The received bytes as a Lua string, including embedded zero bytes. Only present on `webrtc.EVENT_MESSAGE`.
+
+            - name: binary
+              type: boolean
+              desc: True for binary frames and false for text frames. Only present on `webrtc.EVENT_MESSAGE`.
 
             - name: signaling
               type: string
@@ -83,9 +87,19 @@
 
 #*****************************************************************************************************
 
+  - name: close_peer
+    type: function
+    desc: Closes and releases a peer connection and all its data channels. Removes its callbacks. Calling this for an unknown or already closed id is harmless. Use a fresh id for a new connection attempt so previously queued events cannot be confused with the new peer.
+    parameters:
+    - name: id
+      type: number
+      desc: The local peer id to close.
+
+#*****************************************************************************************************
+
   - name: send_message
     type: function
-    desc: Sends a message to a peer by a channel
+    desc: Sends a text message on an open channel. Text containing zero bytes is rejected; use send_binary for arbitrary bytes.
     parameters:
     - name: id
       type: number
@@ -98,6 +112,34 @@
     - name: message
       type: string
       desc: The message to send
+    returns:
+    - name: success
+      type: boolean
+      desc: True when the transport accepts the message; this is not a delivery acknowledgement.
+    - name: error
+      type: string
+      desc: Error description on failure, nil on success.
+
+  - name: send_binary
+    type: function
+    desc: Sends the exact bytes of a Lua string as a binary WebRTC message on an open channel, including embedded zero bytes and empty payloads.
+    parameters:
+    - name: id
+      type: number
+      desc: The local peer id.
+    - name: label
+      type: string
+      desc: The data channel label.
+    - name: bytes
+      type: string
+      desc: The binary payload, for example the result of messagepack.encode().
+    returns:
+    - name: success
+      type: boolean
+      desc: True when the transport accepts the message; this is not a delivery acknowledgement.
+    - name: error
+      type: string
+      desc: Error description on failure, nil on success.
 
 #*****************************************************************************************************
 
