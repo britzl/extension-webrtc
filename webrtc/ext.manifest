@@ -9,4 +9,4 @@ platforms:
             linkFlags: ["-Wl,-macos_version_min,15"]
     web:
         context:
-            linkFlags: ["-lwebsocket.js"]
+            linkFlags: ["-lwebsocket.js", "-Wl,--wrap=rtcSendMessage"]

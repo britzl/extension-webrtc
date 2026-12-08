@@ -28,7 +28,7 @@ Here's a small overview of the extension:
 function webrtc_callback(self, event, data)
     if event == webrtc.EVENT_CHANNEL_OPENED then
         print("Data channel \'" .. data.label .. "\' with " .. data.id .. " created!")
-        webrtc.send_message(id, label, "Hello!")
+        webrtc.send_message(data.id, data.label, "Hello!")
 
     elseif event == webrtc.EVENT_CHANNEL_CLOSED then
         print("Data channel \'" .. data.label .. "\' with " .. data.id .. " closed!")
@@ -91,3 +91,37 @@ python3 tests/run_callback_delivery_tests.py --dynamo-home /path/to/defold/tmp/d
 ```
 
 The native tests cover concurrent worker callbacks, copied payloads, ordering, deferred incoming-channel registration, a local peer connection, and shutdown. The WebAssembly tests cover deferred dispatch and shutdown in Node.
+
+## Connection cleanup and messages
+
+Close a peer when leaving a session, abandoning negotiation, or handling a connection failure:
+
+```lua
+webrtc.close_peer(peer_id)
+```
+
+This unregisters its callbacks and releases every data channel and the peer connection. Calling it again for an already closed peer is harmless. Use a fresh local peer ID for each new connection attempt, and reject signaling from previous sessions in your application. All remaining peers and the Lua callback are also released when the extension shuts down.
+
+`webrtc.send_message()` sends text messages on native and browser targets. Use `webrtc.send_binary()` for arbitrary bytes. Both return `true, nil` when accepted by the transport or `false, error` for a missing/closed channel or send failure. Acceptance does not acknowledge remote delivery. Text containing embedded zero bytes is rejected instead of truncated.
+
+On HTML5, the extension wraps `rtcSendMessage` at link time to catch browser send exceptions and report them as Lua failures. The `datachannel-wasm` dependency and its bundled JavaScript remain unmodified.
+
+```lua
+local ok, err = webrtc.send_binary(peer_id, "events", messagepack.encode(message))
+if not ok then print(err) end
+-- In EVENT_MESSAGE, data.binary distinguishes binary frames from text controls.
+-- data.msg retains every byte, including zeros and empty binary payloads.
+```
+
+Binary messages work on both native and HTML5 targets, including channels created by either peer. The message's frame type and bytes are preserved through the main-thread event queue.
+
+## Transport tests
+
+The standalone runner compiles the production bindings against real Lua/WebRTC libraries with a minimal Defold callback adapter. It requires a Defold source-build `DYNAMO_HOME` containing SDK headers and Lua static libraries. Native tests currently run on macOS and Linux. The optional browser pass requires Emscripten, Node 22+, and Chrome; use `--emxx` and `--chrome` to override their locations.
+
+```sh
+python3 tests/run_transport_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home
+python3 tests/run_transport_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home --browser
+```
+
+Tests verify text and binary frame types, empty binary frames, embedded zeros, all 256 byte values, 16 KiB payloads, send failures, and peer cleanup. The browser pass checks browser-to-browser and native-to-browser delivery in both directions, using a dedicated headless browser profile and local peer connections. Full Defold game builds remain a separate check.

@@ -13,7 +13,9 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <climits>
 #include <mutex>
 
 struct PendingEvent {
@@ -22,6 +24,7 @@ struct PendingEvent {
     int channel;
     std::string label;
     std::string data;
+    bool binary;
 };
 
 static const int EVENT_INCOMING_CHANNEL = -1;
@@ -31,21 +34,33 @@ static bool accepting_events = false;
 
 // libdatachannel callbacks run on worker threads. They must never access Lua or
 // the main-thread peer/channel maps. Drain these events in UpdateExtension.
-static bool QueueEvent(int event, int id, int channel, std::string label, std::string data = "")
+static bool QueueEvent(int event, int id, int channel, std::string label, std::string data = "", bool binary = false)
 {
     std::lock_guard<std::mutex> lock(event_mutex);
     if (!accepting_events) return false;
-    pending_events.push_back({event, id, channel, std::move(label), std::move(data)});
+    pending_events.push_back({event, id, channel, std::move(label), std::move(data), binary});
     return true;
 }
 
-void HandleCallback(int event, int id, std::string label, std::string data)
+void HandleCallback(int event, int id, std::string label, std::string data, bool binary)
 {
-    QueueEvent(event, id, -1, std::move(label), std::move(data));
+    QueueEvent(event, id, -1, std::move(label), std::move(data), binary);
 }
 
 
 #if defined(DM_PLATFORM_HTML5)
+// The web linker routes rtcSendMessage through this extension-owned wrapper.
+// Catch browser exceptions in JavaScript before they cross into WebAssembly;
+// the unchanged datachannel-wasm library converts a negative result to false.
+EM_JS_DEPS(webrtc_send, "rtcSendMessage");
+EM_JS(int, __wrap_rtcSendMessage, (int channel, const char* data, int size), {
+    try {
+        return _rtcSendMessage(channel, data, size);
+    } catch (error) {
+        return -1;
+    }
+});
+
 static std::vector<rtc::IceServer> BuildIceServers()
 {
     std::vector<rtc::IceServer> servers;
@@ -165,8 +180,9 @@ static void RTC_API OnDcClosed(int dc, void* ptr)
 
 static void RTC_API OnDcMessage(int dc, const char* message, int size, void* ptr)
 {
-    size_t length = message && size > 0 ? static_cast<size_t>(size) : 0;
-    QueueEvent(EVENT_MESSAGE, FromUserPtr(ptr), dc, "", std::string(message ? message : "", length));
+    // Negative size denotes a null-terminated text message in the C API.
+    size_t length = !message ? 0 : (size < 0 ? strlen(message) : (size_t)size);
+    QueueEvent(EVENT_MESSAGE, FromUserPtr(ptr), dc, "", std::string(message ? message : "", length), size >= 0);
 }
 
 static void RegisterDataChannelCallbacks(int peer_id, int dc)
@@ -207,9 +223,9 @@ std::vector<std::string> split(std::string string, const std::string& delimiter)
 }
 
 
-static void DispatchCallback(int event, int id, const std::string& label, const std::string& data)
+static void DispatchCallback(int event, int id, const std::string& label, const std::string& data, bool binary)
 {
-    if (!dmScript::IsCallbackValid(webrtc_callback))
+    if (!webrtc_callback || !dmScript::IsCallbackValid(webrtc_callback))
     {
         dmLogError("WebRTC callback is invalid");
         return;
@@ -244,13 +260,15 @@ static void DispatchCallback(int event, int id, const std::string& label, const 
 
     if (event == EVENT_SIGNALING_DATA)
     {
-        lua_pushstring(L, data.c_str());
+        lua_pushlstring(L, data.data(), data.size());
         lua_setfield(L, -2, "signaling");
     }
     else if (event == EVENT_MESSAGE)
     {
-        lua_pushstring(L, data.c_str());
+        lua_pushlstring(L, data.data(), data.size());
         lua_setfield(L, -2, "msg");
+        lua_pushboolean(L, binary);
+        lua_setfield(L, -2, "binary");
     }
 
     dmScript::PCall(L, 3, 0);
@@ -374,7 +392,11 @@ static std::shared_ptr<rtc::PeerConnection> create_peer(int id)
                 HandleCallback(EVENT_MESSAGE, id, dc->label(), std::get<std::string>(data));
             }
             else
-                dmLogWarning("Binary message from %d received, size = %zu", id, std::get<rtc::binary>(data).size());
+            {
+                const auto& bytes = std::get<rtc::binary>(data);
+                HandleCallback(EVENT_MESSAGE, id, dc->label(),
+                    std::string(bytes.empty() ? "" : reinterpret_cast<const char*>(bytes.data()), bytes.size()), true);
+            }
         });
 
         data_channel_map[id].emplace(dc->label(), dc);
@@ -514,7 +536,11 @@ static void create_channel(int id, std::string label, int type)
             HandleCallback(EVENT_MESSAGE, id, dc->label(), std::get<std::string>(data));
         }
         else
-            dmLogWarning("Binary message from %d received, size = %zu", id, std::get<rtc::binary>(data).size());
+        {
+            const auto& bytes = std::get<rtc::binary>(data);
+            HandleCallback(EVENT_MESSAGE, id, dc->label(),
+                std::string(bytes.empty() ? "" : reinterpret_cast<const char*>(bytes.data()), bytes.size()), true);
+        }
     });
 
     data_channel_map[id].emplace(dc->label(), dc);
@@ -643,40 +669,106 @@ static void process_data(std::string message)
 }
 
 
-static void send_message(int id, std::string label, std::string message)
+// Lua strings may contain any byte. Keep their explicit length through the
+// native C API and the browser binary overload; text remains a separate API.
+static bool send_data(int id, const std::string& label, const char* data, size_t length,
+                      bool binary, std::string& error)
 {
+    if (length > INT_MAX) {
+        error = "Message exceeds the transport size limit";
+        return false;
+    }
+    if (!binary && memchr(data, '\0', length)) {
+        error = "Text contains a zero byte; use send_binary";
+        return false;
+    }
+    auto peer = data_channel_map.find(id);
+    if (peer == data_channel_map.end()) {
+        error = "Unknown peer";
+        return false;
+    }
+    auto channel = peer->second.find(label);
+    if (channel == peer->second.end()) {
+        error = "Unknown data channel";
+        return false;
+    }
 #if !defined(DM_PLATFORM_HTML5)
-    if (not data_channel_map.count(id)) {
-        dmLogError("No peer found with id %d on \'send_message\'", id);
-        return;
+    if (!rtcIsOpen(channel->second)) {
+        error = "Data channel is not open";
+        return false;
     }
-
-    if (not data_channel_map[id].count(label)) {
-        dmLogError("No channel \"%s\" found for id %d on \'send_message\'", label.c_str(), id);
-        return;
-    }
-
-    int dc = data_channel_map[id][label];
-    int rc = rtcSendMessage(dc, message.c_str(), (int)message.size());
-    if (rc < 0)
-    {
-        dmLogError("Failed to send message to peer %d on channel '%s' (error %d)", id, label.c_str(), rc);
+    int rc = rtcSendMessage(channel->second, data, binary ? static_cast<int>(length) : -1);
+    if (rc < 0) {
+        error = "WebRTC send failed (" + std::to_string(rc) + ")";
+        return false;
     }
 #else
-    if (not data_channel_map.count(id)) {
-        dmLogError("No peer found with id %d on \'send_message\'", id);
-        return;
+    try {
+        if (!channel->second->isOpen()) {
+            error = "Data channel is not open";
+            return false;
+        }
+        bool sent = binary
+            ? channel->second->send(reinterpret_cast<const rtc::byte*>(data), length)
+            : channel->second->send(std::string(data, length));
+        if (!sent) {
+            error = "WebRTC send failed";
+            return false;
+        }
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
     }
-
-    if (not data_channel_map[id].count(label)) {
-        dmLogError("No channel \"%s\" found for id %d on \'send_message\'", label.c_str(), id);
-        return;
-    }
-       
-    data_channel_map[id][label]->send(message);
 #endif
+    return true;
 }
 
+static void ClosePeer(int id)
+{
+    auto peer = peer_connection_map.find(id);
+    if (peer == peer_connection_map.end()) return;
+#if !defined(DM_PLATFORM_HTML5)
+    int pc = peer->second;
+    rtcSetLocalDescriptionCallback(pc, nullptr);
+    rtcSetLocalCandidateCallback(pc, nullptr);
+    rtcSetDataChannelCallback(pc, nullptr);
+    auto channels = data_channel_map.find(id);
+    if (channels != data_channel_map.end()) {
+        for (const auto& entry : channels->second) {
+            rtcSetOpenCallback(entry.second, nullptr);
+            rtcSetClosedCallback(entry.second, nullptr);
+            rtcSetMessageCallback(entry.second, nullptr);
+            rtcDeleteDataChannel(entry.second);
+        }
+        data_channel_map.erase(channels);
+    }
+    rtcDeletePeerConnection(pc);
+#else
+    auto pc = peer->second;
+    pc->onLocalDescription(nullptr);
+    pc->onLocalCandidate(nullptr);
+    pc->onDataChannel(nullptr);
+    auto channels = data_channel_map.find(id);
+    if (channels != data_channel_map.end()) {
+        for (const auto& entry : channels->second) {
+            entry.second->onOpen(nullptr);
+            entry.second->onClosed(nullptr);
+            entry.second->onMessage(nullptr);
+            entry.second->close();
+        }
+        data_channel_map.erase(channels);
+    }
+    pc->close();
+#endif
+    peer_connection_map.erase(peer);
+}
+
+static int LuaClosePeer(lua_State* L)
+{
+    DM_LUA_STACK_CHECK(L, 0);
+    ClosePeer(luaL_checkinteger(L, 1));
+    return 0;
+}
 
 // Return validation errors after C++ temporaries have been destroyed, before
 // LuaSetConfiguration raises a Lua error (which may use longjmp).
@@ -770,26 +862,40 @@ static int LuaCreateChannel(lua_State* L)
     return 0;
 }
 
+static int LuaSend(lua_State* L, bool binary)
+{
+    DM_LUA_STACK_CHECK(L, 2);
+    int id = luaL_checkinteger(L, 1);
+    const char* label = luaL_checkstring(L, 2);
+    size_t length;
+    const char* message = luaL_checklstring(L, 3, &length);
+    std::string error;
+    bool sent = send_data(id, label, message, length, binary, error);
+    lua_pushboolean(L, sent);
+    if (sent) lua_pushnil(L);
+    else lua_pushlstring(L, error.data(), error.size());
+    return 2;
+}
+
 static int LuaSendMessage(lua_State* L)
 {
-    DM_LUA_STACK_CHECK(L, 0);
+    return LuaSend(L, false);
+}
 
-    int id = luaL_checknumber(L, 1);
-    const char* label = luaL_checkstring(L, 2);
-    const char* message = luaL_checkstring(L, 3);
-
-    send_message(id, label, message);
-
-    return 0;
+static int LuaSendBinary(lua_State* L)
+{
+    return LuaSend(L, true);
 }
 
 // Functions exposed to Lua
 static const luaL_reg Module_methods[] =
 {
     {"set_configuration", LuaSetConfiguration},
+    {"close_peer", LuaClosePeer},
     {"process_data", LuaProcessData},
     {"create_channel", LuaCreateChannel},
     {"send_message", LuaSendMessage},
+    {"send_binary", LuaSendBinary},
     {0, 0}
 };
 
@@ -883,13 +989,14 @@ static dmExtension::Result UpdateExtension(dmExtension::Params* params)
 #else
         const std::string& label = event.label;
 #endif
-        DispatchCallback(event.event, event.id, label, event.data);
+        DispatchCallback(event.event, event.id, label, event.data, event.binary);
     }
     return dmExtension::RESULT_OK;
 }
 
 static dmExtension::Result FinalizeExtension(dmExtension::Params* params)
 {
+    while (!peer_connection_map.empty()) ClosePeer(peer_connection_map.begin()->first);
     std::deque<PendingEvent> discarded;
     {
         std::lock_guard<std::mutex> lock(event_mutex);
@@ -900,8 +1007,7 @@ static dmExtension::Result FinalizeExtension(dmExtension::Params* params)
     for (const auto& event : discarded)
         if (event.event == EVENT_INCOMING_CHANNEL) rtcDeleteDataChannel(event.channel);
 #endif
-    if (webrtc_callback)
-    {
+    if (webrtc_callback) {
         dmScript::DestroyCallback(webrtc_callback);
         webrtc_callback = nullptr;
     }
