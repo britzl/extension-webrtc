@@ -51,3 +51,7 @@ function init()
     webrtc.create_channel(peer_id, "my_channel_name", webrtc.TYPE_RELIABLE)
 end
 ```
+
+## HTML5 WebSocket compatibility
+
+Browser builds use Emscripten's built-in WebSocket library through the extension manifest. No separate `websocket.js` shim is shipped, avoiding duplicate symbols when this extension is used alongside Defold's WebSocket extension.
