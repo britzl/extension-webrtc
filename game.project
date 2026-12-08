@@ -1,6 +1,6 @@
 [project]
 title = extension-webrtc
-dependencies#0 = https://github.com/defold/extension-websocket/archive/master.zip
+dependencies#0 = https://github.com/defold/extension-websocket/archive/4.2.4.zip
 
 [bootstrap]
 main_collection = /examples/example.collectionc
