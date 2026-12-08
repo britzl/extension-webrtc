@@ -718,11 +718,21 @@ static int LuaSetConfiguration(lua_State* L)
 {
     DM_LUA_STACK_CHECK(L, 0);
 
-    const char* error = ParseIceServers(luaL_checkstring(L, 1), ice_server_entries);
-    if (error)
-        return luaL_error(L, "%s", error);
+    const char* configuration = luaL_checkstring(L, 1);
+    dmScript::LuaCallbackInfo* callback = dmScript::CreateCallback(L, 2);
+    if (!callback)
+        return luaL_error(L, "Failed to create WebRTC callback");
 
-    webrtc_callback = dmScript::CreateCallback(L, 2);  
+    const char* error = ParseIceServers(configuration, ice_server_entries);
+    if (error)
+    {
+        dmScript::DestroyCallback(callback);
+        return luaL_error(L, "%s", error);
+    }
+
+    if (webrtc_callback)
+        dmScript::DestroyCallback(webrtc_callback);
+    webrtc_callback = callback;
     
     return 0;
 }
@@ -836,6 +846,11 @@ static dmExtension::Result AppFinalizeExtension(dmExtension::AppParams* params)
 
 static dmExtension::Result FinalizeExtension(dmExtension::Params* params)
 {
+    if (webrtc_callback)
+    {
+        dmScript::DestroyCallback(webrtc_callback);
+        webrtc_callback = nullptr;
+    }
     return dmExtension::RESULT_OK;
 }
 
