@@ -671,19 +671,25 @@ static void send_message(int id, std::string label, std::string message)
 }
 
 
-static int LuaSetConfiguration(lua_State* L)
+// Return validation errors after C++ temporaries have been destroyed, before
+// LuaSetConfiguration raises a Lua error (which may use longjmp).
+static const char* ParseIceServers(const char* configuration, std::vector<IceServerEntry>& servers)
 {
-    DM_LUA_STACK_CHECK(L, 0);
-
-    ice_server_entries.clear();
-    
+    std::vector<IceServerEntry> parsed_servers;
     // Handle stuns and turns lists.
-    std::vector<std::string> result = split(luaL_checkstring(L, 1), ";");
+    std::vector<std::string> result = split(configuration, ";");
     
     for (std::string& section : result)
     {
         std::vector<std::string> zone = split(section, ":");
-        int port = std::stoi(zone[1]);
+        // split() omits empty fields, so also check the delimiter count.
+        if ((zone.size() != 2 && zone.size() != 4) ||
+            static_cast<size_t>(std::count(section.begin(), section.end(), ':')) + 1 != zone.size())
+            return "Expected host:port or host:port:user:password for ICE server";
+        char* end = nullptr;
+        long port = strtol(zone[1].c_str(), &end, 10);
+        if (end == zone[1].c_str() || *end != '\0' || port < 1 || port > 65535)
+            return "Invalid ICE server port";
 
         if (zone.size() == 2)
         {
@@ -691,7 +697,7 @@ static int LuaSetConfiguration(lua_State* L)
             entry.hostname = zone[0];
             entry.port = (uint16_t)port;
             entry.hasCredentials = false;
-            ice_server_entries.push_back(std::move(entry));
+            parsed_servers.push_back(std::move(entry));
         }
         else if (zone.size() == 4)
         {
@@ -701,11 +707,21 @@ static int LuaSetConfiguration(lua_State* L)
             entry.username = zone[2];
             entry.password = zone[3];
             entry.hasCredentials = true;
-            ice_server_entries.push_back(std::move(entry));
+            parsed_servers.push_back(std::move(entry));
         }
-        else
-            dmLogError("Expected 2 or 4 arguments for an ice server entry, got %zu, on \'set_configuration\'", zone.size());
     }
+
+    servers = std::move(parsed_servers);
+    return nullptr;
+}
+
+static int LuaSetConfiguration(lua_State* L)
+{
+    DM_LUA_STACK_CHECK(L, 0);
+
+    const char* error = ParseIceServers(luaL_checkstring(L, 1), ice_server_entries);
+    if (error)
+        return luaL_error(L, "%s", error);
 
     webrtc_callback = dmScript::CreateCallback(L, 2);  
     

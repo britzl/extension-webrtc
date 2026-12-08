@@ -55,3 +55,13 @@ end
 ## HTML5 WebSocket compatibility
 
 Browser builds use Emscripten's built-in WebSocket library through the extension manifest. No separate `websocket.js` shim is shipped, avoiding duplicate symbols when this extension is used alongside Defold's WebSocket extension.
+
+## ICE server configuration
+
+`webrtc.set_configuration()` accepts a semicolon-separated list of `host:port` or `host:port:user:password` entries. Fields must be nonempty, and ports must be integers from 1 to 65535. Invalid entries raise a Lua error and leave the previous configuration unchanged. An empty string clears the server list.
+
+The configuration regression tests use the production binding and real Lua/WebRTC libraries. Run them with a Defold source-build SDK; add `--wasm` to also test the HTML5 binding using Emscripten and Node:
+
+```sh
+python3 tests/run_ice_configuration_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home --wasm
+```
