@@ -21,7 +21,10 @@ struct Params { lua_State* m_L; };
 }
 namespace dmScript {
 struct LuaCallbackInfo { lua_State* L; int ref; };
+inline bool fail_callback_creation = false;
 inline LuaCallbackInfo* CreateCallback(lua_State* L, int index) {
+    luaL_checktype(L, index, LUA_TFUNCTION);
+    if (fail_callback_creation) return nullptr;
     lua_pushvalue(L, index);
     return new LuaCallbackInfo{L, luaL_ref(L, LUA_REGISTRYINDEX)};
 }

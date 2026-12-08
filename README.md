@@ -60,7 +60,9 @@ Browser builds use Emscripten's built-in WebSocket library through the extension
 
 `webrtc.set_configuration()` accepts a semicolon-separated list of `host:port` or `host:port:user:password` entries. Fields must be nonempty, and ports must be integers from 1 to 65535. Invalid entries raise a Lua error and leave the previous configuration unchanged. An empty string clears the server list.
 
-The configuration regression tests use the production binding and real Lua/WebRTC libraries. Run them with a Defold source-build SDK; add `--wasm` to also test the HTML5 binding using Emscripten and Node:
+Each successful call replaces and releases the previous Lua callback, allowing its captured state to be garbage collected. Rejected updates keep the active callback. The final callback is released when the extension shuts down.
+
+The configuration and callback lifetime regression tests use the production binding and real Lua/WebRTC libraries. Run them with a Defold source-build SDK; add `--wasm` to also test the HTML5 binding using Emscripten and Node:
 
 ```sh
 python3 tests/run_ice_configuration_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home --wasm

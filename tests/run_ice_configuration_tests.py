@@ -1,4 +1,4 @@
-"""Test the production ICE configuration binding with real Lua and WebRTC.
+"""Test ICE configuration and Lua callback lifetime with real Lua and WebRTC.
 
 Requires a Defold DYNAMO_HOME with SDK headers and static libraries.
 --wasm also checks the HTML5 binding using Emscripten and Node, without a browser.
