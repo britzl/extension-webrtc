@@ -7,11 +7,11 @@
 
   - name: set_configuration
     type: function
-    desc: Sets the configuration for the peer connection
+    desc: Sets the configuration for the peer connection. Invalid ICE server fields or ports raise a Lua error and leave the previous configuration unchanged.
     parameters:
       - name: ice_servers
         type: string
-        desc: A string containg a list of stun or turn servers (eg "stun_url:PORT;turn_url:PORT:USER:PASSWORD"), a section is delimited by ';' and subdivided by ':'
+        desc: A string containing a list of stun or turn servers (eg "stun_url:PORT;turn_url:PORT:USER:PASSWORD"), a section is delimited by ';' and subdivided by ':'. Fields must be nonempty and ports must be integers from 1 to 65535. An empty string clears the server list.
 
       - name: webrtc_callback
         type: function
