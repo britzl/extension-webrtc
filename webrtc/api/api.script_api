@@ -39,7 +39,7 @@
           members:
             - name: id
               type: number
-              desc: the id of the sender peer, not present if event is `webrtc.EVENT_SIGNALING_DATA`.
+              desc: The local peer id, present on every event including `webrtc.EVENT_SIGNALING_DATA`.
 
             - name: label
               type: string
