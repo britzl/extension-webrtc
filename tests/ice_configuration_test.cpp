@@ -44,7 +44,9 @@ static void RunLua(lua_State* L, const char* code) {
 
 static void CheckCallbackLifetime(lua_State* L) {
     luaL_openlibs(L);
-    LuaInit(L);
+    dmExtension::Params params{L};
+    InitializeExtension(&params);
+    peer_connection_map[1] = {};
     RunLua(L, R"(
         weak_callbacks = setmetatable({}, { __mode = 'v' })
         weak_states = setmetatable({}, { __mode = 'v' })
@@ -85,14 +87,16 @@ static void CheckCallbackLifetime(lua_State* L) {
     Configure(L, "ignored:3478", false);
     dmScript::fail_callback_creation = false;
     HandleCallback(EVENT_CHANNEL_OPENED, 1, "events");
+    RunLua(L, "assert(delivered == 0)");
+    UpdateExtension(&params);
     RunLua(L, "assert(delivered == 20)");
 
-    dmExtension::Params params;
-    params.m_L = L;
+    peer_connection_map.clear();
     FinalizeExtension(&params);
     assert(webrtc_callback == nullptr);
     FinalizeExtension(&params);
     HandleCallback(EVENT_CHANNEL_OPENED, 1, "events");
+    UpdateExtension(&params);
     RunLua(L, R"(
         collectgarbage('collect')
         assert(weak_callbacks[20] == nil, 'callback retained after shutdown')

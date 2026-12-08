@@ -79,3 +79,15 @@ python3 tests/run_signaling_tests.py --dynamo-home /path/to/defold/tmp/dynamo_ho
 ```
 
 The WebAssembly tests simulate browser signaling notifications in Node and exercise the production callbacks without opening network connections.
+
+## Callback delivery
+
+WebRTC events are queued and delivered to Lua on Defold's main thread during the extension update, on native and HTML5 targets. Native worker callbacks copy event payloads into a synchronized queue; incoming channels are registered and their labels resolved during the update. Events queued during a callback are delivered on a later update. Shutdown discards pending events and rejects new ones.
+
+Run the callback delivery regression tests with:
+
+```sh
+python3 tests/run_callback_delivery_tests.py --dynamo-home /path/to/defold/tmp/dynamo_home --wasm
+```
+
+The native tests cover concurrent worker callbacks, copied payloads, ordering, deferred incoming-channel registration, a local peer connection, and shutdown. The WebAssembly tests cover deferred dispatch and shutdown in Node.

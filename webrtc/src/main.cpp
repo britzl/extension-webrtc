@@ -13,6 +13,36 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
+#include <mutex>
+
+struct PendingEvent {
+    int event;
+    int id;
+    int channel;
+    std::string label;
+    std::string data;
+};
+
+static const int EVENT_INCOMING_CHANNEL = -1;
+static std::mutex event_mutex;
+static std::deque<PendingEvent> pending_events;
+static bool accepting_events = false;
+
+// libdatachannel callbacks run on worker threads. They must never access Lua or
+// the main-thread peer/channel maps. Drain these events in UpdateExtension.
+static bool QueueEvent(int event, int id, int channel, std::string label, std::string data = "")
+{
+    std::lock_guard<std::mutex> lock(event_mutex);
+    if (!accepting_events) return false;
+    pending_events.push_back({event, id, channel, std::move(label), std::move(data)});
+    return true;
+}
+
+void HandleCallback(int event, int id, std::string label, std::string data)
+{
+    QueueEvent(event, id, -1, std::move(label), std::move(data));
+}
 
 
 #if defined(DM_PLATFORM_HTML5)
@@ -125,30 +155,18 @@ static void RTC_API OnPcLocalCandidate(int pc, const char* cand, const char* mid
 
 static void RTC_API OnDcOpen(int dc, void* ptr)
 {
-    const int peer_id = FromUserPtr(ptr);
-    std::string label = FindLabelByDc(peer_id, dc);
-    HandleCallback(EVENT_CHANNEL_OPENED, peer_id, label);
+    QueueEvent(EVENT_CHANNEL_OPENED, FromUserPtr(ptr), dc, "");
 }
 
 static void RTC_API OnDcClosed(int dc, void* ptr)
 {
-    const int peer_id = FromUserPtr(ptr);
-    std::string label = FindLabelByDc(peer_id, dc);
-    HandleCallback(EVENT_CHANNEL_CLOSED, peer_id, label);
+    QueueEvent(EVENT_CHANNEL_CLOSED, FromUserPtr(ptr), dc, "");
 }
 
 static void RTC_API OnDcMessage(int dc, const char* message, int size, void* ptr)
 {
-    const int peer_id = FromUserPtr(ptr);
-    std::string label = FindLabelByDc(peer_id, dc);
-
-    if (!message || size <= 0)
-    {
-        HandleCallback(EVENT_MESSAGE, peer_id, label, "");
-        return;
-    }
-
-    HandleCallback(EVENT_MESSAGE, peer_id, label, std::string(message, (size_t)size));
+    size_t length = message && size > 0 ? static_cast<size_t>(size) : 0;
+    QueueEvent(EVENT_MESSAGE, FromUserPtr(ptr), dc, "", std::string(message ? message : "", length));
 }
 
 static void RegisterDataChannelCallbacks(int peer_id, int dc)
@@ -162,18 +180,8 @@ static void RegisterDataChannelCallbacks(int peer_id, int dc)
 static void RTC_API OnPcDataChannel(int pc, int dc, void* ptr)
 {
     (void)pc;
-    const int peer_id = FromUserPtr(ptr);
-    std::string label = GetDataChannelLabel(dc);
-
-    if (label.empty())
-    {
-        label = std::string("dc_") + std::to_string(dc);
-    }
-
-    data_channel_map[peer_id][label] = dc;
-    RegisterDataChannelCallbacks(peer_id, dc);
-
-    dmLogDebug("DataChannel from %d received with label \"%s\", is dt open? %d", peer_id, label.c_str(), rtcIsOpen(dc));
+    if (!QueueEvent(EVENT_INCOMING_CHANNEL, FromUserPtr(ptr), dc, ""))
+        rtcDeleteDataChannel(dc);
 }
 #endif
 
@@ -199,7 +207,7 @@ std::vector<std::string> split(std::string string, const std::string& delimiter)
 }
 
 
-void HandleCallback(int event, int id, std::string label, std::string data)
+static void DispatchCallback(int event, int id, const std::string& label, const std::string& data)
 {
     if (!dmScript::IsCallbackValid(webrtc_callback))
     {
@@ -818,6 +826,10 @@ static dmExtension::Result AppInitializeExtension(dmExtension::AppParams* params
 
 static dmExtension::Result InitializeExtension(dmExtension::Params* params)
 {
+    {
+        std::lock_guard<std::mutex> lock(event_mutex);
+        accepting_events = true;
+    }
     // Init Lua
     LuaInit(params->m_L);
     dmLogInfo("Registered %s extension", MODULE_NAME);
@@ -844,8 +856,50 @@ static dmExtension::Result AppFinalizeExtension(dmExtension::AppParams* params)
     return dmExtension::RESULT_OK;
 }
 
+static dmExtension::Result UpdateExtension(dmExtension::Params* params)
+{
+    std::deque<PendingEvent> events;
+    {
+        std::lock_guard<std::mutex> lock(event_mutex);
+        events.swap(pending_events);
+    }
+    for (const auto& event : events) {
+        if (peer_connection_map.find(event.id) == peer_connection_map.end()) {
+#if !defined(DM_PLATFORM_HTML5)
+            if (event.event == EVENT_INCOMING_CHANNEL) rtcDeleteDataChannel(event.channel);
+#endif
+            continue;
+        }
+#if !defined(DM_PLATFORM_HTML5)
+        if (event.event == EVENT_INCOMING_CHANNEL) {
+            std::string label = GetDataChannelLabel(event.channel);
+            if (label.empty()) label = "dc_" + std::to_string(event.channel);
+            data_channel_map[event.id][label] = event.channel;
+            // libdatachannel replays a missed open notification when registered.
+            RegisterDataChannelCallbacks(event.id, event.channel);
+            continue;
+        }
+        std::string label = event.channel >= 0 ? FindLabelByDc(event.id, event.channel) : event.label;
+#else
+        const std::string& label = event.label;
+#endif
+        DispatchCallback(event.event, event.id, label, event.data);
+    }
+    return dmExtension::RESULT_OK;
+}
+
 static dmExtension::Result FinalizeExtension(dmExtension::Params* params)
 {
+    std::deque<PendingEvent> discarded;
+    {
+        std::lock_guard<std::mutex> lock(event_mutex);
+        accepting_events = false;
+        discarded.swap(pending_events);
+    }
+#if !defined(DM_PLATFORM_HTML5)
+    for (const auto& event : discarded)
+        if (event.event == EVENT_INCOMING_CHANNEL) rtcDeleteDataChannel(event.channel);
+#endif
     if (webrtc_callback)
     {
         dmScript::DestroyCallback(webrtc_callback);
@@ -854,4 +908,4 @@ static dmExtension::Result FinalizeExtension(dmExtension::Params* params)
     return dmExtension::RESULT_OK;
 }
 
-DM_DECLARE_EXTENSION(WebRTC, LIB_NAME, AppInitializeExtension, AppFinalizeExtension, InitializeExtension, 0, 0, FinalizeExtension)
+DM_DECLARE_EXTENSION(WebRTC, LIB_NAME, AppInitializeExtension, AppFinalizeExtension, InitializeExtension, UpdateExtension, 0, FinalizeExtension)
